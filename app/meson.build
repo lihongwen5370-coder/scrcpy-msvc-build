@@ -28,6 +28,7 @@ src = [
     'src/opengl.c',
     'src/options.c',
     'src/packet_merger.c',
+    'src/video_stream_sink_tcp.c',
     'src/receiver.c',
     'src/recorder.c',
     'src/scrcpy.c',

@@ -26,6 +26,7 @@
 #include "recorder.h"
 #include "screen.h"
 #include "server.h"
+#include "video_stream_sink_tcp.h"
 #include "uhid/gamepad_uhid.h"
 #include "uhid/keyboard_uhid.h"
 #include "uhid/mouse_uhid.h"
@@ -54,6 +55,7 @@ struct scrcpy {
     struct sc_decoder video_decoder;
     struct sc_decoder audio_decoder;
     struct sc_recorder recorder;
+    struct sc_video_stream_sink_tcp tcp_video_sink;
     struct sc_delay_buffer video_buffer;
 #ifdef HAVE_V4L2
     struct sc_v4l2_sink v4l2_sink;
@@ -630,6 +632,14 @@ scrcpy(struct scrcpy_options *options) {
             sc_packet_source_add_sink(&s->audio_demuxer.packet_source,
                                       &s->recorder.audio_packet_sink);
         }
+    }
+
+    if (options->tcp_video) {
+        assert(options->video);
+        sc_video_stream_sink_tcp_init(&s->tcp_video_sink,
+                                      options->tcp_video_port);
+        sc_packet_source_add_sink(&s->video_demuxer.packet_source,
+                                  &s->tcp_video_sink.packet_sink);
     }
 
     struct sc_controller *controller = NULL;

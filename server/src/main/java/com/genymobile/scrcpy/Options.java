@@ -35,6 +35,7 @@ public class Options {
     private int videoBitRate = 8000000;
     private int audioBitRate = 128000;
     private float maxFps;
+    private int iFrameInterval = -1; // seconds, -1 to use default
     private float angle;
     private boolean tunnelForward;
     private Rect crop;
@@ -130,6 +131,10 @@ public class Options {
 
     public float getMaxFps() {
         return maxFps;
+    }
+
+    public int getIFrameInterval() {
+        return iFrameInterval;
     }
 
     public float getAngle() {
@@ -369,6 +374,12 @@ public class Options {
                     break;
                 case "max_fps":
                     options.maxFps = parseFloat("max_fps", value);
+                    break;
+                case "i_frame_interval":
+                    options.iFrameInterval = Integer.parseInt(value);
+                    if (options.iFrameInterval < -1) {
+                        throw new IllegalArgumentException("Invalid i-frame interval: " + options.iFrameInterval);
+                    }
                     break;
                 case "angle":
                     options.angle = parseFloat("angle", value);

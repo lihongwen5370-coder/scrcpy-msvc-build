@@ -243,6 +243,26 @@ They can be applied simultaneously:
 scrcpy --video-buffer=50 --v4l2-buffer=300
 ```
 
+## Keyframes (TCP video)
+
+Some device encoders may not tag keyframes consistently. For TCP video clients
+that wait for a keyframe before decoding, validate keyframe behavior on the
+target devices and encoders.
+
+Suggested validation matrix:
+
+```bash
+# default encoder
+scrcpy --tcp-video=27183 -V debug
+
+# explicit encoders (examples)
+scrcpy --video-encoder=c2.android.avc.encoder --tcp-video=27183 -V debug
+scrcpy --video-encoder=OMX.qcom.video.encoder.avc --tcp-video=27183 -V debug
+```
+
+Look for "keyframe" in the tcp-video logs and confirm that the first keyframe
+arrives soon after the stream starts.
+
 
 ## No playback
 

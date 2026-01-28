@@ -58,6 +58,7 @@ enum {
     OPT_TUNNEL_PORT,
     OPT_NO_CLIPBOARD_AUTOSYNC,
     OPT_TCPIP,
+    OPT_TCP_VIDEO,
     OPT_RAW_KEY_EVENTS,
     OPT_NO_DOWNSIZE_ON_ERROR,
     OPT_OTG,
@@ -914,6 +915,16 @@ static const struct sc_option options[] = {
                 "connected over USB), enables TCP/IP mode, then connects to "
                 "this address before starting.\n"
                 "Prefix the address with a '+' to force a reconnection.",
+    },
+    {
+        .longopt_id = OPT_TCP_VIDEO,
+        .longopt = "tcp-video",
+        .argdesc = "[port]",
+        .optional_arg = true,
+        .text = "Expose the video stream over TCP.\n"
+                "scrcpy listens on the given TCP port (default is 27183).\n"
+                "This option disables the window (--no-window).\n"
+                "The stream is framed for TCP consumption.",
     },
     {
         .longopt_id = OPT_TIME_LIMIT,
@@ -2646,6 +2657,17 @@ parse_args_with_getopt(struct scrcpy_cli_args *args, int argc, char *argv[],
                 opts->tcpip = true;
                 opts->tcpip_dst = optarg;
                 break;
+            case OPT_TCP_VIDEO:
+                opts->tcp_video = true;
+                if (optarg) {
+                    if (!parse_port(optarg, &opts->tcp_video_port)) {
+                        return false;
+                    }
+                }
+                // Only when TCP video is enabled, do not open a window by
+                // default (equivalent to --no-window).
+                opts->window = false;
+                break;
             case OPT_NO_DOWNSIZE_ON_ERROR:
                 opts->downsize_on_error = false;
                 break;
@@ -2870,13 +2892,17 @@ parse_args_with_getopt(struct scrcpy_cli_args *args, int argc, char *argv[],
         // Do not power on the device on start if video capture is disabled
         opts->power_on = false;
     }
+    if (opts->tcp_video && !opts->video) {
+        LOGE("--tcp-video requires video, but --no-video was set.");
+        return false;
+    }
 
     if (!opts->audio) {
         opts->audio_playback = false;
     }
 
     if (opts->video && !opts->video_playback && !opts->record_filename
-            && !v4l2) {
+            && !v4l2 && !opts->tcp_video) {
         LOGI("No video playback, no recording, no V4L2 sink: video disabled");
         opts->video = false;
     }

@@ -28,8 +28,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 public class SurfaceEncoder implements AsyncProcessor {
 
-    private static final int DEFAULT_I_FRAME_INTERVAL = 10; // seconds
+    private static final int DEFAULT_I_FRAME_INTERVAL = 2; // seconds (reduced from 10 for faster TCP client startup)
     private static final int REPEAT_FRAME_DELAY_US = 100_000; // repeat after 100ms
+    private static final long KEYFRAME_REQUEST_INTERVAL_MS = 1500;
     private static final String KEY_MAX_FPS_TO_ENCODER = "max-fps-to-encoder";
 
     // Keep the values in descending order
@@ -42,10 +43,13 @@ public class SurfaceEncoder implements AsyncProcessor {
     private final List<CodecOption> codecOptions;
     private final int videoBitRate;
     private final float maxFps;
+    private final int iFrameInterval;
     private final boolean downsizeOnError;
 
     private boolean firstFrameSent;
     private int consecutiveErrors;
+    private long lastKeyframeMs = -1;
+    private long lastKeyframeRequestMs = -1;
 
     private Thread thread;
     private final AtomicBoolean stopped = new AtomicBoolean();
@@ -57,6 +61,7 @@ public class SurfaceEncoder implements AsyncProcessor {
         this.streamer = streamer;
         this.videoBitRate = options.getVideoBitRate();
         this.maxFps = options.getMaxFps();
+        this.iFrameInterval = options.getIFrameInterval();
         this.codecOptions = options.getVideoCodecOptions();
         this.encoderName = options.getVideoEncoder();
         this.downsizeOnError = options.getDownsizeOnError();
@@ -65,7 +70,7 @@ public class SurfaceEncoder implements AsyncProcessor {
     private void streamCapture() throws IOException, ConfigurationException {
         Codec codec = streamer.getCodec();
         MediaCodec mediaCodec = createMediaCodec(codec, encoderName);
-        MediaFormat format = createFormat(codec.getMimeType(), videoBitRate, maxFps, codecOptions);
+        MediaFormat format = createFormat(codec.getMimeType(), videoBitRate, maxFps, iFrameInterval, codecOptions);
 
         capture.init(reset);
 
@@ -97,6 +102,11 @@ public class SurfaceEncoder implements AsyncProcessor {
 
                     mediaCodec.start();
                     mediaCodecStarted = true;
+
+                    // Request an I-frame immediately after starting to ensure we have a keyframe available
+                    lastKeyframeMs = -1;
+                    lastKeyframeRequestMs = -1;
+                    requestSyncFrame(mediaCodec);
 
                     // Set the MediaCodec instance to "interrupt" (by signaling an EOS) on reset
                     reset.setRunningMediaCodec(mediaCodec);
@@ -196,6 +206,7 @@ public class SurfaceEncoder implements AsyncProcessor {
 
     private void encode(MediaCodec codec, Streamer streamer) throws IOException {
         MediaCodec.BufferInfo bufferInfo = new MediaCodec.BufferInfo();
+        Codec streamCodec = streamer.getCodec();
 
         boolean eos;
         do {
@@ -205,6 +216,9 @@ public class SurfaceEncoder implements AsyncProcessor {
                 // On EOS, there might be data or not, depending on bufferInfo.size
                 if (outputBufferId >= 0 && bufferInfo.size > 0) {
                     ByteBuffer codecBuffer = codec.getOutputBuffer(outputBufferId);
+                    if (codecBuffer == null) {
+                        continue;
+                    }
 
                     boolean isConfig = (bufferInfo.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0;
                     if (!isConfig) {
@@ -213,7 +227,17 @@ public class SurfaceEncoder implements AsyncProcessor {
                         consecutiveErrors = 0;
                     }
 
-                    streamer.writePacket(codecBuffer, bufferInfo);
+                    ByteBuffer outputBuffer = codecBuffer.duplicate();
+                    outputBuffer.position(bufferInfo.offset);
+                    outputBuffer.limit(bufferInfo.offset + bufferInfo.size);
+
+                    boolean keyFrame = (bufferInfo.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
+                    if (!keyFrame && !isConfig && isKeyFrameByNal(streamCodec, outputBuffer)) {
+                        keyFrame = true;
+                    }
+
+                    updateKeyframeState(codec, keyFrame, isConfig);
+                    streamer.writePacket(outputBuffer, bufferInfo.presentationTimeUs, isConfig, keyFrame);
                 }
             } finally {
                 if (outputBufferId >= 0) {
@@ -221,6 +245,110 @@ public class SurfaceEncoder implements AsyncProcessor {
                 }
             }
         } while (!eos);
+    }
+
+    private void updateKeyframeState(MediaCodec codec, boolean keyFrame, boolean isConfig) {
+        if (isConfig) {
+            return;
+        }
+        long now = SystemClock.uptimeMillis();
+        if (keyFrame) {
+            lastKeyframeMs = now;
+            return;
+        }
+        if (lastKeyframeRequestMs < 0 || now - lastKeyframeRequestMs >= KEYFRAME_REQUEST_INTERVAL_MS) {
+            requestSyncFrame(codec);
+        }
+    }
+
+    private void requestSyncFrame(MediaCodec codec) {
+        try {
+            android.os.Bundle params = new android.os.Bundle();
+            params.putInt(android.media.MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
+            codec.setParameters(params);
+            lastKeyframeRequestMs = SystemClock.uptimeMillis();
+        } catch (IllegalStateException e) {
+            Ln.w("Could not request sync frame: " + e.getMessage());
+        }
+    }
+
+    private static boolean isKeyFrameByNal(Codec codec, ByteBuffer buffer) {
+        if (codec == null || buffer == null || buffer.remaining() < 1) {
+            return false;
+        }
+        String mimeType = codec.getMimeType();
+        if (MediaFormat.MIMETYPE_VIDEO_AVC.equals(mimeType)) {
+            return containsH264Idr(buffer);
+        }
+        if (MediaFormat.MIMETYPE_VIDEO_HEVC.equals(mimeType)) {
+            return containsH265Idr(buffer);
+        }
+        return false;
+    }
+
+    private static boolean containsH264Idr(ByteBuffer buffer) {
+        return containsKeyframeAnnexB(buffer, true) || containsKeyframeAvcc(buffer, true);
+    }
+
+    private static boolean containsH265Idr(ByteBuffer buffer) {
+        return containsKeyframeAnnexB(buffer, false) || containsKeyframeAvcc(buffer, false);
+    }
+
+    private static boolean containsKeyframeAnnexB(ByteBuffer buffer, boolean h264) {
+        int offset = buffer.position();
+        int limit = buffer.limit();
+        for (int i = offset; i + 3 < limit; ++i) {
+            if (buffer.get(i) == 0x00 && buffer.get(i + 1) == 0x00) {
+                int startCodeLen = 0;
+                if (buffer.get(i + 2) == 0x01) {
+                    startCodeLen = 3;
+                } else if (i + 3 < limit && buffer.get(i + 2) == 0x00 && buffer.get(i + 3) == 0x01) {
+                    startCodeLen = 4;
+                }
+                if (startCodeLen == 0) {
+                    continue;
+                }
+                int nalStart = i + startCodeLen;
+                if (nalStart >= limit) {
+                    continue;
+                }
+                int nalHeader = buffer.get(nalStart) & 0xff;
+                if (isKeyframeNal(h264, nalHeader)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean containsKeyframeAvcc(ByteBuffer buffer, boolean h264) {
+        int offset = buffer.position();
+        int limit = buffer.limit();
+        while (offset + 4 <= limit) {
+            int nalSize = ((buffer.get(offset) & 0xff) << 24)
+                    | ((buffer.get(offset + 1) & 0xff) << 16)
+                    | ((buffer.get(offset + 2) & 0xff) << 8)
+                    | (buffer.get(offset + 3) & 0xff);
+            offset += 4;
+            if (nalSize <= 0 || offset + nalSize > limit) {
+                return false;
+            }
+            int nalHeader = buffer.get(offset) & 0xff;
+            if (isKeyframeNal(h264, nalHeader)) {
+                return true;
+            }
+            offset += nalSize;
+        }
+        return false;
+    }
+
+    private static boolean isKeyframeNal(boolean h264, int nalHeader) {
+        if (h264) {
+            int nalType = nalHeader & 0x1f;
+            return nalType == 5;
+        }
+        int nalType = (nalHeader >> 1) & 0x3f;
+        return nalType == 19 || nalType == 20 || nalType == 21;
     }
 
     private static MediaCodec createMediaCodec(Codec codec, String encoderName) throws IOException, ConfigurationException {
@@ -253,7 +381,8 @@ public class SurfaceEncoder implements AsyncProcessor {
         }
     }
 
-    private static MediaFormat createFormat(String videoMimeType, int bitRate, float maxFps, List<CodecOption> codecOptions) {
+    private static MediaFormat createFormat(String videoMimeType, int bitRate, float maxFps, int iFrameInterval,
+                                            List<CodecOption> codecOptions) {
         MediaFormat format = new MediaFormat();
         format.setString(MediaFormat.KEY_MIME, videoMimeType);
         format.setInteger(MediaFormat.KEY_BIT_RATE, bitRate);
@@ -263,7 +392,8 @@ public class SurfaceEncoder implements AsyncProcessor {
         if (Build.VERSION.SDK_INT >= AndroidVersions.API_24_ANDROID_7_0) {
             format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED);
         }
-        format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, DEFAULT_I_FRAME_INTERVAL);
+        int resolvedIFrameInterval = iFrameInterval >= 0 ? iFrameInterval : DEFAULT_I_FRAME_INTERVAL;
+        format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, resolvedIFrameInterval);
         // display the very first frame, and recover from bad quality when no new frames
         format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, REPEAT_FRAME_DELAY_US); // µs
         if (maxFps > 0) {
