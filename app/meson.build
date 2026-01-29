@@ -10,6 +10,7 @@ src = [
     'src/clock.c',
     'src/compat.c',
     'src/control_msg.c',
+    'src/control_tcp.c',
     'src/controller.c',
     'src/decoder.c',
     'src/delay_buffer.c',

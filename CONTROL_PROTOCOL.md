@@ -14,6 +14,41 @@
 - 所有多字节整数均为 **大端序 (big-endian)**。
 - 协议为**无总长度前缀**的流式协议：消息以 `type(1 byte)` 开头，长度由消息类型决定。
 
+### 1.1 推荐方式（control-tcp）
+
+当使用定制版 scrcpy 客户端（支持 `--control-tcp`）时，**推荐通过本地 TCP 端口接入控制**：
+
+```
+scrcpy --scid=1a2b3c4d --tcp-video=27183 --control-tcp=27184 --no-window
+```
+
+Electron 主进程连接 `127.0.0.1:27184` 发送控制协议即可。
+
+说明：
+- 该端口仅在 localhost 监听。
+- 不需要 `adb forward`。
+- 当前 `control-tcp` **不转发 UHID 类消息**（`UHID_CREATE/INPUT/DESTROY` 会被忽略）。
+
+### 1.2 备用方式（ADB forward/reverse）
+
+如果未启用 `--control-tcp`，控制 socket 仍是 `localabstract:scrcpy`；
+指定 `--scid=<8hex>` 后为 `localabstract:scrcpy_<scid>`，可通过 adb 转发到本地端口。
+
+#### 示例
+
+单设备（默认 socket）：
+```
+adb -s <serial> forward tcp:41001 localabstract:scrcpy
+```
+
+多设备（固定 scid，避免冲突）：
+```
+scrcpy --scid=1a2b3c4d --tcp-video=27183
+adb -s <serial> forward tcp:41002 localabstract:scrcpy_1a2b3c4d
+```
+
+Electron 主进程连接 `127.0.0.1:41002` 发送控制协议即可。
+
 ## 2. 基本约束
 
 - 最大消息体大小：`256 KiB`（`1 << 18`）。
@@ -246,6 +281,7 @@ data(bytes)
 - 控制通道是**流式协议**，发送时按顺序写入即可；接收端按 `type` 解析。
 - 需要使用 `screenWidth/screenHeight` 做坐标映射，否则触控偏移明显。
 - 由于没有总长度字段，**必须严格按 type 解析**。
+ - 当使用 `--control-tcp` 时，**不要再用 adb forward 连接 localabstract**，避免与内部控制通道冲突。
 
 ## 6. 关联文件定位
 

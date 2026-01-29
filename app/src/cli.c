@@ -1,6 +1,7 @@
 #include "cli.h"
 
 #include <assert.h>
+#include <ctype.h>
 #include <getopt.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -56,6 +57,8 @@ enum {
     OPT_V4L2_BUFFER,
     OPT_TUNNEL_HOST,
     OPT_TUNNEL_PORT,
+    OPT_SCID,
+    OPT_CONTROL_TCP,
     OPT_NO_CLIPBOARD_AUTOSYNC,
     OPT_TCPIP,
     OPT_TCP_VIDEO,
@@ -952,6 +955,21 @@ static const struct sc_option options[] = {
                 "establishing the tunnel will be used.",
     },
     {
+        .longopt_id = OPT_SCID,
+        .longopt = "scid",
+        .argdesc = "hex8",
+        .text = "Set a fixed scrcpy instance id (8 hex digits) to name the "
+                "control socket (localabstract:scrcpy_<scid>).\n"
+                "Invalid values fall back to a random scid.",
+    },
+    {
+        .longopt_id = OPT_CONTROL_TCP,
+        .longopt = "control-tcp",
+        .argdesc = "port",
+        .text = "Expose the control channel over TCP on localhost.\n"
+                "The TCP client must speak the scrcpy control protocol.",
+    },
+    {
         .shortopt = 'v',
         .longopt = "version",
         .text = "Print the version of scrcpy.",
@@ -1816,6 +1834,27 @@ parse_display_id(const char *s, uint32_t *display_id) {
 }
 
 static bool
+parse_scid(const char *s, uint32_t *scid) {
+    if (!s || strlen(s) != 8) {
+        return false;
+    }
+
+    for (size_t i = 0; i < 8; ++i) {
+        if (!isxdigit((unsigned char) s[i])) {
+            return false;
+        }
+    }
+
+    unsigned long value = strtoul(s, NULL, 16);
+    if (value > 0x7FFFFFFF) {
+        return false;
+    }
+
+    *scid = (uint32_t) value;
+    return true;
+}
+
+static bool
 parse_log_level(const char *s, enum sc_log_level *log_level) {
     if (!strcmp(s, "verbose")) {
         *log_level = SC_LOG_LEVEL_VERBOSE;
@@ -2477,6 +2516,25 @@ parse_args_with_getopt(struct scrcpy_cli_args *args, int argc, char *argv[],
                     return false;
                 }
                 break;
+            case OPT_SCID:
+                if (!parse_scid(optarg, &opts->scid)) {
+                    LOGW("Invalid --scid value '%s' (expected 8 hex digits <= 7fffffff), "
+                         "falling back to random", optarg);
+                    opts->scid_set = false;
+                } else {
+                    opts->scid_set = true;
+                }
+                break;
+            case OPT_CONTROL_TCP:
+                opts->control_tcp = true;
+                if (!parse_port(optarg, &opts->control_tcp_port)) {
+                    return false;
+                }
+                if (!opts->control_tcp_port) {
+                    LOGE("--control-tcp requires a non-zero port");
+                    return false;
+                }
+                break;
             case 'n':
                 opts->control = false;
                 break;
@@ -2894,6 +2952,10 @@ parse_args_with_getopt(struct scrcpy_cli_args *args, int argc, char *argv[],
     }
     if (opts->tcp_video && !opts->video) {
         LOGE("--tcp-video requires video, but --no-video was set.");
+        return false;
+    }
+    if (opts->control_tcp && !opts->control) {
+        LOGE("--control-tcp requires control, but --no-control was set.");
         return false;
     }
 

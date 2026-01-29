@@ -31,6 +31,22 @@ meson compile -C build
 - 服务端会主动请求关键帧，并在必要时基于 NAL 解析兜底标记 keyframe
 - 慢客户端不会阻塞主流程：写失败或阻塞将被断开
 
+### 2.1 同时启用控制通道（推荐）
+
+使用定制版 scrcpy 客户端时，可同时暴露控制通道到本地 TCP：
+
+```bash
+./build/app/scrcpy --scid=1a2b3c4d --tcp-video=27183 --control-tcp=27184 --no-window
+```
+
+Electron 主进程：
+- 视频：连接 `127.0.0.1:27183`
+- 控制：连接 `127.0.0.1:27184` 并发送控制协议（见 `CONTROL_PROTOCOL.md`）
+
+注意：
+- `--control-tcp` 仅监听 localhost。
+- 使用 `--control-tcp` 时 **不需要 adb forward**。
+
 ### 3) 协议验证（最小 client）
 
 ```bash
@@ -166,6 +182,12 @@ sock.on("error", (e) => console.error("socket error", e));
   - 编码重置（旋转、分辨率变化、重连）
 - **慢客户端处理**：读取/处理跟不上会被断开；应解耦 IO 与解码并允许丢帧。
 
+## 控制通道对接要点
+
+- 控制协议见 `CONTROL_PROTOCOL.md`。
+- 控制端口建议使用 `--control-tcp` 暴露本地端口，避免与 scrcpy 内部控制通道冲突。
+- 不要把控制消息发到 `--tcp-video` 端口。
+
 ## 常见问题与排查
 
 ### 1) 一直等 keyframe？
@@ -180,4 +202,8 @@ sock.on("error", (e) => console.error("socket error", e));
 ### 3) 解码失败或花屏？
 - 确认 CONFIG（SPS/PPS）已被应用到解码器。
 - 注意 Annex-B/AVCC 差异：有些解码器需要长度前缀（AVCC）。
+
+### 4) 控制无效？
+- 若未启用 `--control-tcp`，控制通道必须通过 `adb forward localabstract:scrcpy[_<scid>]`。
+- 若启用了 `--control-tcp`，请确认 Electron 连接的是 control 端口而非视频端口。
 

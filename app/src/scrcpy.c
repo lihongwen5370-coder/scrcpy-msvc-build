@@ -16,6 +16,7 @@
 
 #include "audio_player.h"
 #include "controller.h"
+#include "control_tcp.h"
 #include "decoder.h"
 #include "delay_buffer.h"
 #include "demuxer.h"
@@ -56,6 +57,7 @@ struct scrcpy {
     struct sc_decoder audio_decoder;
     struct sc_recorder recorder;
     struct sc_video_stream_sink_tcp tcp_video_sink;
+    struct sc_control_tcp control_tcp;
     struct sc_delay_buffer video_buffer;
 #ifdef HAVE_V4L2
     struct sc_v4l2_sink v4l2_sink;
@@ -415,13 +417,15 @@ scrcpy(struct scrcpy_options *options) {
 #endif
     bool controller_initialized = false;
     bool controller_started = false;
+    bool control_tcp_initialized = false;
+    bool control_tcp_started = false;
     bool screen_initialized = false;
     bool timeout_initialized = false;
     bool timeout_started = false;
 
     struct sc_acksync *acksync = NULL;
 
-    uint32_t scid = scrcpy_generate_scid();
+    uint32_t scid = options->scid_set ? options->scid : scrcpy_generate_scid();
 
     struct sc_server_params params = {
         .scid = scid,
@@ -805,6 +809,18 @@ aoa_complete:
         controller_started = true;
     }
 
+    if (controller && options->control_tcp) {
+        if (!sc_control_tcp_init(&s->control_tcp, options->control_tcp_port,
+                                 controller)) {
+            goto end;
+        }
+        control_tcp_initialized = true;
+        if (!sc_control_tcp_start(&s->control_tcp)) {
+            goto end;
+        }
+        control_tcp_started = true;
+    }
+
     // There is a controller if and only if control is enabled
     assert(options->control == !!controller);
 
@@ -991,6 +1007,9 @@ end:
     }
 #endif
     if (controller_started) {
+        if (control_tcp_started) {
+            sc_control_tcp_stop(&s->control_tcp);
+        }
         sc_controller_stop(&s->controller);
     }
     if (file_pusher_initialized) {
@@ -1049,6 +1068,12 @@ end:
         sc_screen_destroy(&s->screen);
     }
 
+    if (control_tcp_started) {
+        sc_control_tcp_join(&s->control_tcp);
+    }
+    if (control_tcp_initialized) {
+        sc_control_tcp_destroy(&s->control_tcp);
+    }
     if (controller_started) {
         sc_controller_join(&s->controller);
     }

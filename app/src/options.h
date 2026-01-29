@@ -254,6 +254,10 @@ struct scrcpy_options {
     struct sc_mouse_bindings mouse_bindings;
     enum sc_camera_facing camera_facing;
     struct sc_port_range port_range;
+    bool control_tcp;
+    uint16_t control_tcp_port;
+    bool scid_set;
+    uint32_t scid;
     uint32_t tunnel_host;
     uint16_t tunnel_port;
     bool tcp_video;
