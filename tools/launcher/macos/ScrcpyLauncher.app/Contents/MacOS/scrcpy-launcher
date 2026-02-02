@@ -1,0 +1,20 @@
+#!/bin/sh
+set -eu
+
+SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
+CONTENTS_DIR="$(cd "$SELF_DIR/.." && pwd)"
+APP_DIR="$(cd "$CONTENTS_DIR/.." && pwd)"
+BASE_DIR="$(cd "$APP_DIR/.." && pwd)"
+
+SCRCPY_APP="$BASE_DIR/Scrcpy.app"
+if [ -d "$SCRCPY_APP" ]; then
+  exec /usr/bin/open -W -n -a "$SCRCPY_APP" --args "$@"
+fi
+
+SCRCPY_BIN="$BASE_DIR/scrcpy"
+if [ ! -x "$SCRCPY_BIN" ]; then
+  echo "[scrcpy-launcher] scrcpy not found: $SCRCPY_BIN" >&2
+  exit 1
+fi
+
+exec "$SCRCPY_BIN" "$@"

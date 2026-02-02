@@ -106,7 +106,7 @@ static BOOL WINAPI windows_ctrl_handler(DWORD ctrl_type) {
 #endif // _WIN32
 
 static void
-sdl_set_hints(const char *render_driver) {
+sdl_set_hints(const char *render_driver, bool background) {
     if (render_driver && !SDL_SetHint(SDL_HINT_RENDER_DRIVER, render_driver)) {
         LOGW("Could not set render driver");
     }
@@ -156,6 +156,14 @@ sdl_set_hints(const char *render_driver) {
     if (!SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1")) {
         LOGW("Could not allow joystick background events");
     }
+
+#ifdef __APPLE__
+#ifdef SDL_HINT_MAC_BACKGROUND_APP
+    if (background && !SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1")) {
+        LOGW("Could not enable mac background app");
+    }
+#endif
+#endif
 }
 
 static void
@@ -491,11 +499,10 @@ scrcpy(struct scrcpy_options *options) {
         return SCRCPY_EXIT_FAILURE;
     }
 
-    if (options->window) {
-        // Set hints before starting the server thread to avoid race conditions
-        // in SDL
-        sdl_set_hints(options->render_driver);
-    }
+    // Set hints before starting the server thread to avoid race conditions
+    // in SDL. Set background when no window is requested.
+    bool background = !options->window;
+    sdl_set_hints(options->render_driver, background);
 
     if (!sc_server_start(&s->server)) {
         goto end;
