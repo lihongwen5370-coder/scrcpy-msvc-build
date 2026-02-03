@@ -29,6 +29,8 @@ meson compile -C build
 - 支持多个客户端同时连接
 - 新客户端会等待 keyframe 后开始下发视频帧
 - 服务端会主动请求关键帧，并在必要时基于 NAL 解析兜底标记 keyframe
+- **输出格式固定为 Annex-B**，并在 META 中标记 `format=annexb`
+- 服务端会稳定发送 CONFIG（SPS/PPS），并可在关键帧前重复发送作为双保险
 - 慢客户端不会阻塞主流程：写失败或阻塞将被断开
 
 ### 2.1 同时启用控制通道（推荐）
@@ -77,7 +79,7 @@ python3 tools/tcp_video_client.py 127.0.0.1 27183
 - `pts`：`uint64`，单位 **microseconds**
 - `length`：`uint32`，payload 长度
 - `payload`：
-  - `VIDEO_FRAME`：编码后的 access unit（可能是 Annex-B 或 AVCC）
+  - `VIDEO_FRAME`：编码后的 access unit（固定 Annex-B）
   - `META`：UTF-8 JSON（见下）
 
 ### META (type=0x02) payload 结构
@@ -85,7 +87,7 @@ python3 tools/tcp_video_client.py 127.0.0.1 27183
 示例：
 
 ```json
-{"version":1,"codec":"h264","width":1920,"height":1080,"scrcpy":"3.3.4"}
+{"version":1,"codec":"h264","format":"annexb","width":1920,"height":1080,"scrcpy":"3.3.4"}
 ```
 
 字段可能扩展：接收端应允许出现未知字段并忽略。
@@ -177,6 +179,7 @@ sock.on("error", (e) => console.error("socket error", e));
   1) `META(type=0x02)`
   2) `VIDEO_FRAME(flags=config|discontinuity)`（如已有缓存 config）
   3) `VIDEO_FRAME(flags=keyframe)`（关键帧）
+- **关键帧双保险**：服务端可在关键帧前重复发送 CONFIG（SPS/PPS）
 - **discontinuity**：表示“与之前不连续”，常见原因：
   - 新客户端首次接收
   - 编码重置（旋转、分辨率变化、重连）
@@ -194,6 +197,7 @@ sock.on("error", (e) => console.error("socket error", e));
 - 确认设备端编码器是否工作正常，可保持屏幕持续变化。
 - 在 scrcpy 日志中查找 `tcp-video` 的 `keyframe` 相关日志。
 - 可尝试更换编码器：`--video-encoder=xxx`。
+- 客户端可通过控制通道请求关键帧（见下）
 
 ### 2) META/CONFIG 没收到？
 - 服务端在连接后会尽快发送 META/CONFIG，但仍可能受编码器初始化影响。
@@ -206,4 +210,19 @@ sock.on("error", (e) => console.error("socket error", e));
 ### 4) 控制无效？
 - 若未启用 `--control-tcp`，控制通道必须通过 `adb forward localabstract:scrcpy[_<scid>]`。
 - 若启用了 `--control-tcp`，请确认 Electron 连接的是 control 端口而非视频端口。
+
+## 客户端请求关键帧（推荐）
+
+当 decoder 等待关键帧超时（例如 1~2s）时，建议通过控制通道请求关键帧，而不是直接重连推流：
+
+```js
+// Control TCP: 发送 TYPE_REQUEST_KEYFRAME (0x12)
+const TYPE_REQUEST_KEYFRAME = 0x12; // 18
+socket.write(Buffer.from([TYPE_REQUEST_KEYFRAME]));
+```
+
+说明：
+- 该消息是控制通道“空负载”消息，仅 1 字节类型字段
+- 服务端收到后会触发一次关键帧请求
+- 如果连续多次无响应，再考虑重连推流
 

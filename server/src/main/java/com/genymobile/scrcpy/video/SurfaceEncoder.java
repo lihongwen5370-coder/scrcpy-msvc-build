@@ -50,6 +50,8 @@ public class SurfaceEncoder implements AsyncProcessor {
     private int consecutiveErrors;
     private long lastKeyframeMs = -1;
     private long lastKeyframeRequestMs = -1;
+    private final Object codecLock = new Object();
+    private MediaCodec runningCodec;
 
     private Thread thread;
     private final AtomicBoolean stopped = new AtomicBoolean();
@@ -102,6 +104,7 @@ public class SurfaceEncoder implements AsyncProcessor {
 
                     mediaCodec.start();
                     mediaCodecStarted = true;
+                    setRunningCodec(mediaCodec);
 
                     // Request an I-frame immediately after starting to ensure we have a keyframe available
                     lastKeyframeMs = -1;
@@ -133,6 +136,7 @@ public class SurfaceEncoder implements AsyncProcessor {
                     }
                     alive = true;
                 } finally {
+                    setRunningCodec(null);
                     reset.setRunningMediaCodec(null);
                     if (captureStarted) {
                         capture.stop();
@@ -258,6 +262,28 @@ public class SurfaceEncoder implements AsyncProcessor {
         }
         if (lastKeyframeRequestMs < 0 || now - lastKeyframeRequestMs >= KEYFRAME_REQUEST_INTERVAL_MS) {
             requestSyncFrame(codec);
+        }
+    }
+
+    public void requestKeyframe() {
+        MediaCodec codec;
+        synchronized (codecLock) {
+            codec = runningCodec;
+        }
+        if (codec == null) {
+            return;
+        }
+        long now = SystemClock.uptimeMillis();
+        if (lastKeyframeRequestMs >= 0 && now - lastKeyframeRequestMs < KEYFRAME_REQUEST_INTERVAL_MS) {
+            return;
+        }
+        lastKeyframeRequestMs = now;
+        requestSyncFrame(codec);
+    }
+
+    private void setRunningCodec(MediaCodec codec) {
+        synchronized (codecLock) {
+            runningCodec = codec;
         }
     }
 

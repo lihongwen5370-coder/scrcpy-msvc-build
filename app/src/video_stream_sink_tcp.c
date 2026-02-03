@@ -42,6 +42,93 @@
 // | magic(2) | type(1) | flags(1) | pts(8) | length(4) | payload |
 #define SC_TCP_HEADER_SIZE 16
 
+static bool
+is_annexb_start(const uint8_t *data, uint32_t len) {
+    if (len < 3) {
+        return false;
+    }
+    // 00 00 01
+    if (data[0] == 0x00 && data[1] == 0x00 && data[2] == 0x01) {
+        return true;
+    }
+    if (len >= 4 && data[0] == 0x00 && data[1] == 0x00 && data[2] == 0x00 && data[3] == 0x01) {
+        return true;
+    }
+    return false;
+}
+
+static bool
+avcc_to_annexb(const uint8_t *data, uint32_t len, uint8_t **out, uint32_t *out_len) {
+    if (len < 4) {
+        return false;
+    }
+
+    size_t pos = 0;
+    size_t total = 0;
+    while (pos + 4 <= len) {
+        uint32_t n = sc_read32be(&data[pos]);
+        pos += 4;
+        if (!n || pos + n > len) {
+            return false;
+        }
+        total += 4 + n; // start code + NAL
+        pos += n;
+    }
+    if (pos != len) {
+        return false;
+    }
+
+    uint8_t *buf = malloc(total);
+    if (!buf) {
+        return false;
+    }
+
+    pos = 0;
+    size_t w = 0;
+    while (pos + 4 <= len) {
+        uint32_t n = sc_read32be(&data[pos]);
+        pos += 4;
+        // start code
+        buf[w++] = 0x00;
+        buf[w++] = 0x00;
+        buf[w++] = 0x00;
+        buf[w++] = 0x01;
+        memcpy(&buf[w], &data[pos], n);
+        w += n;
+        pos += n;
+    }
+
+    *out = buf;
+    *out_len = (uint32_t) w;
+    return true;
+}
+
+static bool
+ensure_annexb(const uint8_t *data, uint32_t len, const uint8_t **out,
+              uint32_t *out_len, uint8_t **owned) {
+    *owned = NULL;
+    if (is_annexb_start(data, len)) {
+        *out = data;
+        *out_len = len;
+        return true;
+    }
+
+    uint8_t *converted = NULL;
+    uint32_t converted_len = 0;
+    if (avcc_to_annexb(data, len, &converted, &converted_len)) {
+        *out = converted;
+        *out_len = converted_len;
+        *owned = converted;
+        return true;
+    }
+
+    // Fallback: keep original (format unknown)
+    LOGW("tcp-video: failed to convert to Annex-B, sending original payload");
+    *out = data;
+    *out_len = len;
+    return false;
+}
+
 struct sc_tcp_video_client {
     sc_raw_socket sock;
     bool waiting_keyframe;
@@ -330,8 +417,8 @@ tcp_send_meta_if_needed(struct sc_video_stream_sink_tcp *sink,
     const char *codec = codec_id_to_name(sink->codec_id);
     char json[256];
     int n = snprintf(json, sizeof(json),
-                     "{\"version\":1,\"codec\":\"%s\",\"width\":%" PRIu32
-                     ",\"height\":%" PRIu32 ",\"scrcpy\":\"%s\"}",
+                     "{\"version\":1,\"codec\":\"%s\",\"format\":\"annexb\","
+                     "\"width\":%" PRIu32 ",\"height\":%" PRIu32 ",\"scrcpy\":\"%s\"}",
                      codec, sink->width, sink->height, SCRCPY_VERSION);
     if (n < 0) {
         return false;
@@ -481,14 +568,22 @@ sc_tcp_video_sink_push(struct sc_packet_sink *packet_sink,
         sink->has_config = false;
 
         if (packet->size > 0 && packet->size <= INT32_MAX) {
-            sink->last_config = malloc(packet->size);
+            const uint8_t *payload = NULL;
+            uint32_t payload_len = 0;
+            uint8_t *owned = NULL;
+            (void) ensure_annexb(packet->data, (uint32_t) packet->size,
+                                 &payload, &payload_len, &owned);
+
+            sink->last_config = malloc(payload_len);
             if (!sink->last_config) {
+                free(owned);
                 LOG_OOM();
                 return false;
             }
-            memcpy(sink->last_config, packet->data, packet->size);
-            sink->last_config_size = (uint32_t) packet->size;
+            memcpy(sink->last_config, payload, payload_len);
+            sink->last_config_size = payload_len;
             sink->has_config = true;
+            free(owned);
         }
 
         // New encoding session / configuration: force all clients to wait for
@@ -515,15 +610,14 @@ sc_tcp_video_sink_push(struct sc_packet_sink *packet_sink,
     for (size_t i = 0; i < sink->client_count; /* increment inside */) {
         struct sc_tcp_video_client *client = &clients[i];
 
-        if (client->waiting_keyframe) {
-            if (!is_keyframe) {
-                LOGD("tcp-video: client waiting for keyframe, skipping non-keyframe");
-                ++i;
-                continue;
-            }
-            LOGD("tcp-video: keyframe arrived, starting stream for client");
+        if (client->waiting_keyframe && !is_keyframe) {
+            LOGD("tcp-video: client waiting for keyframe, skipping non-keyframe");
+            ++i;
+            continue;
+        }
 
-            // Start streaming for this client only when a keyframe arrives
+        if (client->waiting_keyframe) {
+            LOGD("tcp-video: keyframe arrived, starting stream for client");
             if (!tcp_send_meta_if_needed(sink, client)) {
                 LOGW("tcp-video: failed to send META to client, disconnecting");
                 tcp_client_remove(sink, i);
@@ -531,29 +625,30 @@ sc_tcp_video_sink_push(struct sc_packet_sink *packet_sink,
                 continue;
             }
             LOGD("tcp-video: META sent to client");
+        }
 
-            if (sink->has_config && sink->last_config_size) {
-                uint8_t f = SC_TCP_FLAG_CONFIG;
-                if (client->pending_discontinuity) {
-                    f |= SC_TCP_FLAG_DISCONTINUITY;
-                }
-                LOGD("tcp-video: sending config packet (len=%" PRIu32 ") to client",
-                     sink->last_config_size);
-                if (!tcp_send_video_frame(sink, client, f, pts,
-                                          sink->last_config,
-                                          sink->last_config_size)) {
-                    LOGW("tcp-video: failed to send config packet (len=%" PRIu32
-                         "), disconnecting client", sink->last_config_size);
-                    tcp_client_remove(sink, i);
-                    clients = sink->clients;
-                    continue;
-                }
-                LOGD("tcp-video: config packet sent successfully");
-                // discontinuity is reported with the config packet
-                client->pending_discontinuity = false;
+        // Always send config before keyframe if available (extra safety)
+        if (is_keyframe && sink->has_config && sink->last_config_size) {
+            uint8_t f = SC_TCP_FLAG_CONFIG;
+            if (client->pending_discontinuity) {
+                f |= SC_TCP_FLAG_DISCONTINUITY;
             }
+            LOGD("tcp-video: sending config packet (len=%" PRIu32 ") to client",
+                 sink->last_config_size);
+            if (!tcp_send_video_frame(sink, client, f, pts,
+                                      sink->last_config,
+                                      sink->last_config_size)) {
+                LOGW("tcp-video: failed to send config packet (len=%" PRIu32
+                     "), disconnecting client", sink->last_config_size);
+                tcp_client_remove(sink, i);
+                clients = sink->clients;
+                continue;
+            }
+            LOGD("tcp-video: config packet sent successfully");
+            client->pending_discontinuity = false;
+        }
 
-            // fallthrough: also send the keyframe itself
+        if (client->waiting_keyframe) {
             client->waiting_keyframe = false;
             LOGD("tcp-video: client no longer waiting for keyframe, will send keyframe");
         }
@@ -567,17 +662,25 @@ sc_tcp_video_sink_push(struct sc_packet_sink *packet_sink,
             client->pending_discontinuity = false;
         }
 
+        const uint8_t *payload = NULL;
+        uint32_t payload_len = 0;
+        uint8_t *owned = NULL;
+        (void) ensure_annexb(packet->data, (uint32_t) packet->size,
+                             &payload, &payload_len, &owned);
+
         LOGD("tcp-video: sending frame (type=%s, len=%" PRIu32 ") to client",
              is_keyframe ? "keyframe" : "frame", payload_len);
         if (!tcp_send_video_frame(sink, client, flags, pts,
-                                  packet->data, payload_len)) {
+                                  payload, payload_len)) {
             LOGW("tcp-video: failed to send frame (type=%s, len=%" PRIu32
                  "), disconnecting client",
                  is_keyframe ? "keyframe" : "frame", payload_len);
+            free(owned);
             tcp_client_remove(sink, i);
             clients = sink->clients;
             continue;
         }
+        free(owned);
         LOGD("tcp-video: frame sent successfully");
 
         ++i;

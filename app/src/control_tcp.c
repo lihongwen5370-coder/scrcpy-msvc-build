@@ -130,7 +130,8 @@ parse_control_msg(const uint8_t *buf, size_t len, struct sc_control_msg *msg,
         case SC_CONTROL_MSG_TYPE_COLLAPSE_PANELS:
         case SC_CONTROL_MSG_TYPE_ROTATE_DEVICE:
         case SC_CONTROL_MSG_TYPE_OPEN_HARD_KEYBOARD_SETTINGS:
-        case SC_CONTROL_MSG_TYPE_RESET_VIDEO: {
+        case SC_CONTROL_MSG_TYPE_RESET_VIDEO:
+        case SC_CONTROL_MSG_TYPE_REQUEST_KEYFRAME: {
             *consumed = 1;
             msg->type = type;
             return SC_CONTROL_MSG_PARSE_OK;
