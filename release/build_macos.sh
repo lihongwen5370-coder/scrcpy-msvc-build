@@ -50,9 +50,10 @@ fi
 cp tools/launcher/scrcpy-launcher.js "$MACOS_BUILD_DIR/dist/scrcpy-launcher"
 cp -R tools/launcher/macos/Scrcpy.app "$MACOS_BUILD_DIR/dist/"
 mkdir -p "$MACOS_BUILD_DIR/dist/Scrcpy.app/Contents/MacOS"
+mkdir -p "$MACOS_BUILD_DIR/dist/Scrcpy.app/Contents/Resources"
 cp "$MACOS_BUILD_DIR/dist/scrcpy" "$MACOS_BUILD_DIR/dist/Scrcpy.app/Contents/MacOS/scrcpy"
 if [ -f "$MACOS_BUILD_DIR/dist/scrcpy-server" ]; then
-    cp "$MACOS_BUILD_DIR/dist/scrcpy-server" "$MACOS_BUILD_DIR/dist/Scrcpy.app/Contents/MacOS/scrcpy-server"
+    cp "$MACOS_BUILD_DIR/dist/scrcpy-server" "$MACOS_BUILD_DIR/dist/Scrcpy.app/Contents/Resources/scrcpy-server"
 fi
 cp -R "$ADB_INSTALL_DIR"/. "$MACOS_BUILD_DIR/dist/Scrcpy.app/Contents/MacOS/"
 LAUNCHER_PATH="$MACOS_BUILD_DIR/dist/scrcpy-launcher"
@@ -67,6 +68,4 @@ if [ -f "$LAUNCHER_PATH" ]; then
     fi
 fi
 chmod +x "$MACOS_BUILD_DIR/dist/scrcpy-launcher"
-if [ -f "$MACOS_BUILD_DIR/dist/Scrcpy.app/Contents/MacOS/scrcpy-server" ]; then
-    chmod +x "$MACOS_BUILD_DIR/dist/Scrcpy.app/Contents/MacOS/scrcpy-server"
-fi
+

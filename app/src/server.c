@@ -32,6 +32,36 @@ get_server_path(void) {
         return server_path;
     }
 
+#ifdef __APPLE__
+    // Try to find the server in the App Bundle Resources directory
+    // <App>/Contents/MacOS/scrcpy -> <App>/Contents/Resources/scrcpy-server
+    char *executable_path = sc_file_get_executable_path();
+    if (executable_path) {
+        // Check if we are in a bundle: .../Contents/MacOS/scrcpy
+        char *p = strrchr(executable_path, SC_PATH_SEPARATOR);
+        if (p) {
+            *p = '\0'; // strip "scrcpy" -> .../Contents/MacOS
+            p = strrchr(executable_path, SC_PATH_SEPARATOR);
+            if (p && !strcmp(p + 1, "MacOS")) {
+                *p = '\0'; // strip "MacOS" -> .../Contents
+                // Append "Resources/scrcpy-server"
+                size_t len = strlen(executable_path) + 1 + strlen("Resources") + 1 + strlen(SC_SERVER_FILENAME) + 1;
+                char *resource_path = malloc(len);
+                if (resource_path) {
+                    sprintf(resource_path, "%s%cResources%c%s", executable_path, SC_PATH_SEPARATOR, SC_PATH_SEPARATOR, SC_SERVER_FILENAME);
+                    if (sc_file_is_regular(resource_path)) {
+                        LOGD("Using server (macOS bundle): %s", resource_path);
+                        free(executable_path);
+                        return resource_path;
+                    }
+                    free(resource_path);
+                }
+            }
+        }
+        free(executable_path);
+    }
+#endif
+
 #ifndef PORTABLE
     LOGD("Using server: " SC_SERVER_PATH_DEFAULT);
     server_path = strdup(SC_SERVER_PATH_DEFAULT);
