@@ -1,0 +1,1 @@
+# scrcpy-msvc-build
