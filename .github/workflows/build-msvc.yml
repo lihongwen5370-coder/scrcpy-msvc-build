@@ -1,0 +1,171 @@
+name: Build Windows MSVC
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:  # 允许手动触发
+
+env:
+  SCRCPY_VERSION: "3.3.4"
+
+jobs:
+  build-windows:
+    runs-on: windows-2022
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Setup Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+        
+    - name: Setup MSVC
+      uses: ilammy/msvc-dev-cmd@v1
+      with:
+        arch: x64
+        
+    - name: Install Meson and Ninja
+      run: pip install meson ninja
+      
+    - name: Cache vcpkg
+      uses: actions/cache@v3
+      with:
+        path: |
+          C:\vcpkg\installed
+          C:\vcpkg\packages
+        key: vcpkg-${{ runner.os }}-${{ hashFiles('**/vcpkg.json') }}
+        restore-keys: |
+          vcpkg-${{ runner.os }}-
+          
+    - name: Install dependencies via vcpkg
+      shell: pwsh
+      run: |
+        Write-Host "Installing SDL2..."
+        vcpkg install sdl2:x64-windows-release
+        
+        Write-Host "Installing FFmpeg (this may take 30-60 minutes)..."
+        # 使用精简版 FFmpeg，只保留 H.264 支持
+        vcpkg install ffmpeg[core,avcodec,avformat,avutil,swresample,swscale,gpl,libx264]:x64-windows-release
+        
+        Write-Host "Dependencies installed successfully!"
+        
+    - name: Show FFmpeg size
+      shell: pwsh
+      run: |
+        $avcodec = Get-Item "C:\vcpkg\installed\x64-windows-release\bin\avcodec-*.dll"
+        $size = $avcodec.Length / 1MB
+        Write-Host "FFmpeg avcodec size: $([math]::Round($size, 2)) MB"
+        
+    - name: Build scrcpy
+      shell: pwsh
+      run: |
+        $env:PKG_CONFIG_PATH = "C:\vcpkg\installed\x64-windows-release\lib\pkgconfig"
+        
+        Write-Host "Configuring meson..."
+        meson setup build `
+          --backend=vs2022 `
+          --pkg-config-path="C:\vcpkg\installed\x64-windows-release\lib\pkgconfig" `
+          --buildtype=release `
+          -Db_lto=true `
+          -Dcompile_server=false `
+          -Dportable=true
+          
+        if ($LASTEXITCODE -ne 0) {
+          Write-Error "Meson configuration failed!"
+          exit 1
+        }
+        
+        Write-Host "Building scrcpy..."
+        meson compile -C build
+        
+        if ($LASTEXITCODE -ne 0) {
+          Write-Error "Build failed!"
+          exit 1
+        }
+        
+        Write-Host "Build completed successfully!"
+        
+    - name: Package
+      shell: pwsh
+      run: |
+        New-Item -ItemType Directory -Force -Path dist | Out-Null
+        
+        # 复制主程序
+        Copy-Item build\app\scrcpy.exe dist\
+        Copy-Item scrcpy-server dist\
+        
+        # 复制 vcpkg 依赖
+        $vcpkgBin = "C:\vcpkg\installed\x64-windows-release\bin"
+        Copy-Item "$vcpkgBin\SDL2.dll" dist\
+        Copy-Item "$vcpkgBin\avcodec-*.dll" dist\
+        Copy-Item "$vcpkgBin\avformat-*.dll" dist\
+        Copy-Item "$vcpkgBin\avutil-*.dll" dist\
+        Copy-Item "$vcpkgBin\swresample-*.dll" dist\
+        
+        # 可选依赖
+        if (Test-Path "$vcpkgBin\swscale-*.dll") {
+          Copy-Item "$vcpkgBin\swscale-*.dll" dist\
+        }
+        if (Test-Path "$vcpkgBin\libx264-*.dll") {
+          Copy-Item "$vcpkgBin\libx264-*.dll" dist\
+        }
+        
+        # 复制启动器
+        if (Test-Path "tools\launcher\scrcpy-launcher.js") {
+          Copy-Item tools\launcher\scrcpy-launcher.js dist\
+        }
+        if (Test-Path "tools\launcher\windows\scrcpy-launcher.cmd") {
+          Copy-Item tools\launcher\windows\scrcpy-launcher.cmd dist\
+        }
+        if (Test-Path "app\data\icon.png") {
+          Copy-Item app\data\icon.png dist\
+        }
+        
+        Write-Host "`nPackage contents:"
+        Get-ChildItem dist | Select-Object Name, @{N="SizeMB";E={[math]::Round($_.Length/1MB,2)}}
+        
+        $totalSize = (Get-ChildItem dist | Measure-Object -Property Length -Sum).Sum / 1MB
+        Write-Host "`nTotal package size: $([math]::Round($totalSize, 2)) MB" -ForegroundColor Green
+        
+    - name: Test
+      shell: pwsh
+      run: |
+        cd dist
+        Write-Host "Testing scrcpy.exe..."
+        $proc = Start-Process -FilePath ".\scrcpy.exe" -ArgumentList "--version" -PassThru -Wait -WindowStyle Hidden -RedirectStandardOutput "test_out.txt" -RedirectStandardError "test_err.txt"
+        
+        if ($proc.ExitCode -eq 0) {
+          Write-Host "Test passed!" -ForegroundColor Green
+          Get-Content "test_out.txt" | Select-Object -First 5
+        } else {
+          Write-Error "Test failed!"
+          Get-Content "test_err.txt"
+          exit 1
+        }
+        
+    - name: Upload Artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: scrcpy-msvc-optimized
+        path: dist/
+        retention-days: 30
+        
+    - name: Create Release (on manual trigger)
+      if: github.event_name == 'workflow_dispatch'
+      uses: softprops/action-gh-release@v1
+      with:
+        files: dist/**
+        tag_name: v${{ env.SCRCPY_VERSION }}-msvc
+        name: scrcpy ${{ env.SCRCPY_VERSION }} (MSVC Build)
+        body: |
+          Optimized MSVC build with TCP video streaming support.
+          
+          **Features:**
+          - TCP video streaming (--tcp-video)
+          - TCP control protocol (--control-tcp)
+          - Session ID support (--scid)
+          - Smaller size than MinGW build
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
